@@ -302,7 +302,7 @@ const MODES=[
   {id:'make',  title:'10を つくって たす',   icon:[[8,'r'],[2,'b']]},
   {id:'borrow',title:'10から ひく ひきざん', icon:[[6,'r'],[4,'x']]},
 ];
-const MODE_NAME=Object.fromEntries(MODES.map(m=>[m.id,m.title]));
+const MODE_NAME=Object.fromEntries(MODES.map(m=>[m.id,m.title]));MODE_NAME.split='分ける れんしゅう（ふくしゅう）';
 // クリア＝ひとりで正解が8割以上（5問なら4問、10問なら8問）. 1回の問題数は ⚙︎ で 10問（標準）／5問
 const NEED_DAYS=2, CLEAR_RATE=0.8;
 function qn(){return S.qn===5?5:10}
@@ -572,6 +572,7 @@ function reviewTable(range){
     const nrv=a.filter(q=>q.rv).length;
     const tr=el('tr','');tr.innerHTML=`<td>${m.title}</td><td>${a.length}${nrv?'（'+nrv+'）':''}</td><td>${ok}（${pct(ok,a.length)}）</td><td>${MEM_MODES.includes(m.id)?(hid.length?hidOk+'/'+hid.length:'—'):'—'}</td>`;tb.appendChild(tr);
   });
+  {const a=qs.filter(q=>q.m==='split');if(a.length){const ok=a.filter(q=>q.ok1).length;const tr=el('tr','');tr.innerHTML=`<td>${MODE_NAME.split}</td><td>${a.length}（${a.length}）</td><td>${ok}（${pct(ok,a.length)}）</td><td>—</td>`;tb.appendChild(tr)}}
   box.appendChild(tb);
   {const hm=qs.filter(q=>q.h);const fq=hm.filter(q=>(q.fast||0)>0).length;
    box.appendChild(el('p','note',`間違えた問題 ${hm.length}問のうち、答え直しを すぐ（1.5秒以内に）押した問題：${fq}問${hm.length?'（'+pct(fq,hm.length)+'）':''}。少ないほど、考えてから答えています。`))}
@@ -585,7 +586,7 @@ function reviewTable(range){
 }
 const OBS_TAGS=['説明できた','10や5の まとまりで考えた','指で数えた','丸（図）を思い浮かべた','うまく言えなかった'];
 const ASK_HINT={see:'「どうして その数だと 分かったの？」',ten:'「7と いくつで 10か、どうやって 分かった？」',add10:'「どうやって 分かった？」',sub10:'「どうやって 分かった？」',
-  make:'「どうやって 分かった？」→「10を つくるのに いくつ つかった？」',borrow:'「どうやって 分かった？」→「10から いくつ ひいた？」'};
+  make:'「どうやって 分かった？」→「10を つくるのに いくつ つかった？」',split:'「どうやって 分かった？」',borrow:'「どうやって 分かった？」→「10から いくつ ひいた？」'};
 function todayOne(){
   const box=el('div','pobs','<b>今日の1問（おうちの方へ・任意）</b>');
   const today_=(S.log||[]).filter(q=>q.d===todayStr());
@@ -619,9 +620,30 @@ try{compactLog()}catch(e){}
 let R=null, ST=null, AR=null, CO=null, HP=null, SD=null, QS=null;
 /* P1-③: 最初と最後の問題（易しい枠）に、前に開いた問題を「やさしい」で出す（問題数は変えない）.
    復習の問題では難しさ・おぼえて計算の段階は変えない. 最初の問題（ぱっと見）には前がないので、今までどおり易しい問題. */
+/* 苦手な式を多めに出す（2026-12）: 直近30日の記録で「1回で正解できなかった」割合が高い式ほど出やすくする.
+   候補を6つ作って重みで1つ選ぶ. 最初の問題の「易しい問題」（前の問題がないとき）では使わない.
+   重み = 1 + 8×(1回で正解できなかった回数)/(出た回数+1)、まだ出ていない式は 1.5. */
+const WEAK_DAYS=30;
+function factKey(m,e){if(m==='make'||m==='add10'){const n=String(e).match(/\d+/g);return n?n.map(Number).sort((a,b)=>a-b).join('+'):String(e)}return String(e)}
+let weakCache=null;
+function weakStats(){
+  const L=S.log||[];if(weakCache&&weakCache.n===L.length&&weakCache.d===todayStr())return weakCache.map;
+  const map={};L.forEach(q=>{if(daysAgo(q.d,WEAK_DAYS))return;const k=q.m+':'+factKey(q.m,q.e);const s=map[k]||(map[k]={n:0,x:0});s.n++;if(!q.ok1)s.x++});
+  weakCache={n:L.length,d:todayStr(),map};return map;
+}
+function weight(m,e){const s=weakStats()[m+':'+factKey(m,e)];return s?1+8*s.x/(s.n+1):1.5}
+function weakPick(m,gen,keyOf,k=6){
+  if(easyQ()&&!isRv())return gen();
+  const c=[];for(let i=0;i<k;i++)c.push(gen());
+  const w=c.map(v=>weight(m,keyOf(v)));let r=Math.random()*w.reduce((a,b)=>a+b,0);
+  for(let i=0;i<c.length;i++){r-=w[i];if(r<=0)return c[i]}return c[c.length-1];
+}
+/* 復習の枠（2026-12）: くり上がりが開いた後の回は、最初＝「5の まとまり」（ぱっと見・10の なかよし・10までの たしざんで 6〜9を中心に）、
+   最後＝「分ける れんしゅう」（例：7+6 の「6は 3と いくつ？」）。くり上がりより前の回は、今までどおり前の問題から. */
 function reviewPlan(mode,n){
   const idx=MODES.findIndex(m=>m.id===mode);const prev=MODES.slice(0,Math.max(0,idx)).map(m=>m.id);
   const rv=Array(n).fill(null);if(!prev.length)return rv;
+  if(idx>=MODES.findIndex(m=>m.id==='make')){rv[0]=pick(['see','ten','add10']);rv[n-1]='split';return rv}
   const sh=prev.slice().sort(()=>Math.random()-.5);
   rv[0]=sh[0];rv[n-1]=sh.length>1?sh[1]:sh[0];return rv;
 }
@@ -693,7 +715,7 @@ function next(){
   if(isRv())main.appendChild(el('div','rvtag','ふくしゅう'));
   main.append(ST,SD,CO,AR);QS.append(main,HP);card.appendChild(QS);
   stepTo(0);
-  ({see:qSee,ten:qTen,add10:qAdd10,sub10:qSub10,make:qMake,borrow:qBorrow})[qm()]();
+  ({see:qSee,ten:qTen,add10:qAdd10,sub10:qSub10,make:qMake,borrow:qBorrow,split:qSplit})[qm()]();
 }
 // the question is what ぽっけ says (keep it to one short line; the voice can say more)
 function setQ(t,speech,clip='',onEnd){CO.set('normal',t,'');playClip(clip,speech||t,onEnd)}
@@ -813,7 +835,7 @@ function ask(ans,lo,hi,praise,onOk,{hint,reveal}={}){
 function qSee(){
   HP.never=true;
   const L=lvl();
-  const n=L===0?rnd(1,5):L===1?rnd(2,6):L===2?rnd(3,8):rnd(3,10);
+  const n=isRv()?weakPick('see',()=>rnd(6,9),String):weakPick('see',()=>L===0?rnd(1,5):L===1?rnd(2,6):L===2?rnd(3,8):rnd(3,10),String);
   const fh=el('div','frames hidebox');fh.appendChild(frameG([[n,'r']]));ST.appendChild(fh);
   let t=null,over=false;
   const show=()=>{over=true;clearTimeout(t);fh.innerHTML='';fh.appendChild(frameG([[n,'r']]))};
@@ -827,7 +849,7 @@ function qSee(){
 /* 2: 10 の なかよし */
 function qTen(){
   const L=lvl();
-  const n=L===0?pick([9,5]):L===1?pick([9,1,5]):L===2?pick([8,2,7,3,9,1]):rnd(1,9);
+  const n=isRv()?weakPick('ten',()=>pick([6,7,8,9,4,3,2]),v=>`${v}と${10-v}`):weakPick('ten',()=>L===0?pick([9,5]):L===1?pick([9,1,5]):L===2?pick([8,2,7,3,9,1]):rnd(1,9),v=>`${v}と${10-v}`);
   const e=EQ([{t:n,c:'r'},{t:'と',op:true},{t:'□'},{t:'で',op:true},{t:'10'}]);ST.appendChild(e);
   const show=(opt,blue=0)=>{const f=el('div','frames');f.appendChild(frameG([[n,'r'],[blue,'b']],opt));HP.set(f)};
   show({});
@@ -839,11 +861,14 @@ function qTen(){
 
 /* 3: 10までの たしざん */
 function qAdd10(){
-  const L=lvl();let a,b;
-  if(L===0){a=rnd(1,3);b=rnd(1,2)}
-  else if(L===1){if(Math.random()<.5){a=5;b=rnd(1,4)}else{a=rnd(1,4);b=rnd(1,6-a)}}
-  else if(L===2){const s=rnd(6,10);a=rnd(1,s-1);b=s-a}
-  else{a=rnd(1,9);b=rnd(1,10-a)}
+  const L=lvl();
+  const [a,b]=weakPick('add10',()=>{let a,b;
+    if(isRv()){a=pick([5,6,7]);b=rnd(1,10-a);if(Math.random()<.5)[a,b]=[b,a]}   // 5の まとまり（6〜10）
+    else if(L===0){a=rnd(1,3);b=rnd(1,2)}
+    else if(L===1){if(Math.random()<.5){a=5;b=rnd(1,4)}else{a=rnd(1,4);b=rnd(1,6-a)}}
+    else if(L===2){const s=rnd(6,10);a=rnd(1,s-1);b=s-a}
+    else{a=rnd(1,9);b=rnd(1,10-a)}
+    return [a,b]},([a,b])=>`${a}+${b}`);
   const s=a+b;
   const e=EQ([{t:a,c:'r'},{t:'+',op:true},{t:b,c:'b'},{t:'=',op:true},{t:'?'}]);ST.appendChild(e);
   const f=el('div','frames');f.appendChild(frameG([[a,'r'],[b,'b']]));HP.set(f);
@@ -871,6 +896,20 @@ function qSub10(){
     reveal:()=>setAns(e,ans)});
 }
 
+/* 分ける れんしゅう（復習の枠・2026-12）: くり上がりの「② 分ける」だけを練習する. 例：7+6 → 「6は 3と いくつ？」.
+   苦手なくり上がりの式から選ぶ. ヒントは ×（10にするのに使う数）と のこりの あお. */
+function qSplit(){
+  // 10にする数は 6〜8（9は「1と いくつ」で易しく、記録でも つまずきは 7・8 に集中）
+  const [x,y]=weakPick('make',()=>{const x=rnd(6,8);return [x,rnd(11-x,9)]},([x,y])=>`${x}+${y}`);
+  const k=10-x,n=y,ans=n-k;
+  const e=EQ([{t:n,c:'b'},{t:'は',op:true},{t:k},{t:'と',op:true},{t:'□'}]);ST.appendChild(e);
+  const f=el('div','frames');f.appendChild(frameG([[k,'x'],[ans,'b']]));HP.set(f);
+  setQ(`${n}は ${k}と いくつ？`,`${n} は ${k} と いくつ`,'');
+  ask(ans,0,9,`${n}は ${k}と ${ans}！`,miss=>done(miss,`${n}は${k}と${ans}`),{
+    hint:m=>{m.textContent='×じゃない あおい まるは？'},
+    reveal:()=>{const t=e.tk[4].el;t.querySelector('.v').textContent=ans;t.classList.add('answered','b')}});
+}
+
 /* さくらんぼの数字を「おぼえて」計算するモード.
    S.cherryMode: 'auto' | 'show' | 'hide'. auto は「むずかしい」で 2回つづけて ひとりで正解してから隠す.
    隠すときは、前のステップで答えた数字を伏せ、問いかけの文からも数字を外す. 易しい問題では隠さない. */
@@ -884,11 +923,13 @@ function slotHide(tk,i){const s=tk.slots[i];s.textContent='';s.classList.remove(
    Only what the current step needs is shown: step1 = left cherry slot + arrow to the red「10」,
    step2 = right slot, step3 = 10 と right slot. */
 function qMake(){
-  const L=lvl();let x,y;
-  if(L===0){x=9;y=rnd(2,3)}
-  else if(L===1){x=9;y=rnd(2,6)}
-  else if(L===2){x=rnd(8,9);y=rnd(11-x,7)}
-  else{x=rnd(6,9);y=rnd(11-x,9)}
+  const L=lvl();
+  const [x,y]=weakPick('make',()=>{let x,y;
+    if(L===0){x=9;y=rnd(2,3)}
+    else if(L===1){x=9;y=rnd(2,6)}
+    else if(L===2){x=rnd(8,9);y=rnd(11-x,7)}
+    else{x=rnd(6,9);y=rnd(11-x,9)}
+    return [x,y]},([x,y])=>`${x}+${y}`);
   const swap=L===0?false:L===1?Math.random()<.3:Math.random()<.5;
   const a=swap?Math.min(x,y):Math.max(x,y), b=swap?Math.max(x,y):Math.min(x,y);
   const tFirst=a>=b, T=tFirst?a:b, G=tFirst?b:a;
@@ -936,11 +977,13 @@ function qMake(){
    13−9: 13 を 10 と 3 にわける → 10 から 9 を ひくと 1（10を×で消し、10の下に 1 を書く）→ 1 と 3 で 4.
    「ばらから ひけるか」の判断ステップは、ひける問題と混ざる段階（2年の予習）で入れる. */
 function qBorrow(){
-  const L=lvl();let a,b;
-  if(L===0){a=rnd(11,12);b=9}
-  else if(L===1){b=rnd(8,9);a=rnd(11,10+b-1)}
-  else if(L===2){b=rnd(6,9);a=rnd(11,10+b-1)}
-  else{b=rnd(2,9);a=rnd(11,Math.min(18,10+b-1))}
+  const L=lvl();
+  const [a,b]=weakPick('borrow',()=>{let a,b;
+    if(L===0){a=rnd(11,12);b=9}
+    else if(L===1){b=rnd(8,9);a=rnd(11,10+b-1)}
+    else if(L===2){b=rnd(6,9);a=rnd(11,10+b-1)}
+    else{b=rnd(2,9);a=rnd(11,Math.min(18,10+b-1))}
+    return [a,b]},([a,b])=>`${a}−${b}`);
   const ones=a-10,left=10-b,ans=left+ones;let total=0,knowOnes=false;const mem=memMode();Q&&(Q.mem=mem);
   const tA={t:a,c:'r',cherry:['10','?'],under:true};
   const tB={t:b,c:'b'};
@@ -1081,7 +1124,8 @@ function parentView(){
   p.innerHTML=`<h2>使い方</h2><ul>
   <li>間違えると、答えのボタンが一度消え、ヒントの丸をタッチして確かめてから答え直します（当てずっぽう防止）。1回で正解した問題は、上の丸が葉っぱになります。</li>
   <li>1回10問・5分ほど（下の設定で5問にもできます）。正解したら「つぎへ」ボタンで次に進みます。終わると毎日1枚、点数に関係なくシールを選んで貼れます（1日1枚まで）。</li>
-  <li>最初と最後の問題は、前に開いた問題の「ふくしゅう」（やさしい難しさ）です。最初の問題だけは、かんたんな問題になります。間違いが続くと自動でやさしくなります。</li>
+  <li>最初と最後の問題は「ふくしゅう」です。くり上がりが開いた後は、最初が「5の まとまり」（6〜9の ぱっと見など）、最後が「分ける れんしゅう」（例：6は 3と いくつ？）になります。最初の問題（ぱっと見）だけは、かんたんな問題です。</li>
+  <li>最近 間違えた式や苦手な式（7・8・6など）は、多めに出ます（直近30日の記録から自動）。間違いが続くと自動でやさしくなります。</li>
   <li>6つの問題は、1つ前の問題を別々の日に2回「クリア」（8割以上をひとりで正解：10問なら8問、5問なら4問）すると順に開きます。なかなか開かないときは、下の「問題を開く」でおうちの方が開けます。</li>
   <li>すごろくの貼ったマスをタップすると、その日にできた問題が見られ、「はなまる」を押せます。</li>
   <li>記録はこの端末のブラウザに保存されます。同じ端末・同じブラウザで使ってください。</li>
